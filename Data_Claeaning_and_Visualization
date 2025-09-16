@@ -1,0 +1,329 @@
+import pandas as pd
+import numpy as np
+
+from google.colab import drive
+drive.mount('/content/drive')
+pd.set_option("display.max_columns", None)
+df0 = pd.read_csv(r"/content/drive/MyDrive/data/Dataset/amazon_india_complete_2015_2025.csv")
+df0 = df0.drop_duplicates()
+df0.info()
+df0["order_date"] = pd.to_datetime(df0["order_date"], errors="coerce", dayfirst=True)
+df0['is_festival_sale'] = df0['is_festival_sale'].astype(bool)
+df0['is_prime_eligible'] = df0['is_prime_eligible'].astype(bool)
+
+df0["order_date"].fillna(("2020-01-01"))
+df0 = pd.DataFrame(df0)
+unique_categories = df0[["category"]].drop_duplicates()
+print(unique_categories)
+df0["transaction_id"].isnull().sum()
+df0["transaction_id"].duplicated().sum()
+pd.to_datetime(df0["order_date"], errors="coerce").isnull().sum()  # invalid dates
+df0['order_date'].dropna()
+import matplotlib.pyplot as plt
+import pandas as pd
+import numpy as np
+import re
+
+def standardize_rating(rating):
+    if pd.isna(rating) or str(rating).strip() == "":
+        return np.nan   # keep missing values as NaN
+
+    rating_str = str(rating).lower().strip()
+
+    # Case 1: simple numeric like '5.0' or '4'
+    try:
+        return float(rating_str)
+    except ValueError:
+        pass
+
+    # Case 2: "X stars"
+    match = re.match(r"(\d+(\.\d+)?)\s*star", rating_str)
+    if match:
+        return float(match.group(1))
+
+    # Case 3: fraction formats like "3/5" or "2.5/5.0"
+    if "/" in rating_str:
+        parts = rating_str.split("/")
+        try:
+            num = float(parts[0])
+            denom = float(parts[1])
+            if denom != 0:
+                return round((num / denom) * 5, 1)  # scale to 5.0
+        except ValueError:
+            return np.nan
+
+    # If nothing matches, return NaN
+    return np.nan
+
+# Example usage
+df0["customer_rating"] = df0["customer_rating"].apply(standardize_rating)
+import pandas as pd
+import numpy as np
+
+# Define a mapping for possible boolean values
+true_values = {"true", "yes", "y", "1", 1, True}
+false_values = {"false", "no", "n", "0", 0, False}
+
+def standardize_boolean(value):
+    if pd.isna(value) or str(value).strip() == "":
+        return np.nan   # keep missing as NaN
+
+    val = str(value).lower().strip()
+    if val in true_values or value in true_values:
+        return True
+    elif val in false_values or value in false_values:
+        return False
+    else:
+        return np.nan   # unknown/malformed values
+
+# Apply standardization to all boolean columns
+boolean_cols = ["is_prime_member", "is_prime_eligible", "is_festival_sale"]
+
+for col in boolean_cols:
+    df0[col] = df0[col].apply(standardize_boolean)
+df0['category'] = (
+    df0['category']
+    .str.replace('Electronic', 'Electronics')
+    .str.replace('ELECTRONICS', 'Electronics')
+    .str.replace('Electronics & Accessories', 'Electronics')
+    .str.replace('Electronicsss', 'Electronics')
+    .str.replace('Electronicss', 'Electronics')
+    .str.replace('Electronicss & Accessories', 'Electronics')
+    .str.replace('Electronics & Accessories', 'Electronics')
+)
+import pandas as pd
+import numpy as np
+import re
+
+def clean_delivery_days(val):
+    if pd.isna(val) or str(val).strip() == "":
+        return np.nan
+
+    val_str = str(val).lower().strip()
+
+    # Case 1: Same day
+    if "same" in val_str:
+        return 0  # or 1, depending on business logic
+
+    # Case 2: Range "1-2 days"
+    match = re.match(r"(\d+)\s*-\s*(\d+)", val_str)
+    if match:
+        d1, d2 = int(match.group(1)), int(match.group(2))
+        return (d1 + d2) / 2   # average
+
+    # Case 3: Numeric values
+    try:
+        num = float(val_str.replace("days", "").strip())
+        if num < 0 or num > 30:   # filter invalids/outliers
+            return np.nan
+        return num
+    except ValueError:
+        return np.nan
+
+# Apply cleaning
+df0["delivery_days"] = df0["delivery_days"].apply(clean_delivery_days)
+# Step A: Find exact duplicates (data-entry errors)
+exact_dupes = df0[df0.duplicated(subset=["transaction_id"], keep=False)]
+
+potential_dupes = df0[df0.duplicated(subset=["customer_id", "product_id", "order_date", "final_amount_inr"], keep=False)]
+
+def is_bulk_order(row, group):
+    if group["quantity"].sum() > row["quantity"]:
+        return True
+    return False
+
+# Apply logic
+df0["is_duplicate_suspect"] = df0.duplicated(
+    subset=["customer_id", "product_id", "order_date", "final_amount_inr"],
+    keep=False
+)
+
+df0["duplicate_flag"] = df0.apply(
+    lambda r: "Exact Duplicate" if r["transaction_id"] in exact_dupes["transaction_id"].values
+              else "Possible Bulk Order" if r["is_duplicate_suspect"] else "Unique",
+    axis=1
+)
+import pandas as pd
+
+payment_mapping = {
+    # UPI variations
+    "upi": "UPI",
+    "phonepe": "UPI",
+    "googlepay": "UPI",
+    "gpay": "UPI",
+    "bhim": "UPI",
+    "paytm upi": "UPI",
+
+    # Credit card variations
+    "credit card": "Credit Card",
+    "credit_card": "Credit Card",
+    "cc": "Credit Card",
+
+    # Debit card variations
+    "debit card": "Debit Card",
+    "dc": "Debit Card",
+
+    # Net Banking
+    "net banking": "Net Banking",
+    "online banking": "Net Banking",
+
+    # Cash on delivery
+    "cash on delivery": "Cash on Delivery",
+    "cod": "Cash on Delivery",
+    "c.o.d": "Cash on Delivery",
+
+    # Wallets
+    "amazon pay": "Wallet",
+    "paytm wallet": "Wallet",
+    "freecharge": "Wallet",
+
+    # Gift cards, vouchers
+    "gift card": "Other",
+    "voucher": "Other"
+}
+def standardize_payment(val):
+    if pd.isna(val) or str(val).strip() == "":
+        return None
+
+    val_str = str(val).lower().replace("_", " ").replace("-", " ").strip()
+
+    # split combined values like "UPI/PhonePe"
+    for part in val_str.split("/"):
+        part = part.strip()
+        if part in payment_mapping:
+            return payment_mapping[part]
+
+    # fallback: title case
+    return val_str.title()
+
+# Apply to df0
+df0["payment_method"] = df0["payment_method"].apply(standardize_payment)
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+# Ensure order_date is datetime
+df0['order_date'] = pd.to_datetime(df0['order_date'], errors='coerce')
+
+# Extract year
+df0['order_year'] = df0['order_date'].dt.year
+
+# Filter years 2015-2025
+df_yearly = df0[(df0['order_year'] >= 2015) & (df0['order_year'] <= 2025)]
+
+# Group by year and calculate total revenue
+yearly_revenue = df_yearly.groupby('order_year')['final_amount_inr'].sum().reset_index()
+
+yearly_revenue['pct_growth'] = yearly_revenue['final_amount_inr'].pct_change() * 100
+
+plt.figure(figsize=(14,7))
+sns.lineplot(data=yearly_revenue, x='order_year', y='final_amount_inr', marker='o', label='Revenue')
+plt.title('Yearly Revenue Trend (2015-2025)', fontsize=16)
+plt.xlabel('Year')
+plt.ylabel('Revenue (INR)')
+plt.grid(True)
+
+# Add trend line (linear)
+z = np.polyfit(yearly_revenue['order_year'], yearly_revenue['final_amount_inr'], 1)
+p = np.poly1d(z)
+plt.plot(yearly_revenue['order_year'], p(yearly_revenue['order_year']), "r--", label='Trend Line')
+
+# Annotate percentage growth
+for idx, row in yearly_revenue.iterrows():
+    if pd.notna(row['pct_growth']):
+        plt.text(row['order_year'], row['final_amount_inr']*1.01,
+                 f"{row['pct_growth']:.1f}%", ha='center', fontsize=9, color='blue')
+
+top_growth_years = yearly_revenue.nlargest(3, 'pct_growth')
+for idx, row in top_growth_years.iterrows():
+    plt.annotate(f"High Growth: {row['pct_growth']:.1f}%",
+                 xy=(row['order_year'], row['final_amount_inr']),
+                 xytext=(row['order_year'], row['final_amount_inr']*1.2),
+                 arrowprops=dict(facecolor='green', shrink=0.05),
+                 fontsize=10, color='green')
+
+plt.legend()
+plt.tight_layout()
+plt.show()
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+import plotly.express as px
+import plotly.graph_objects as go
+
+sns.set_style('whitegrid')
+plt.rcParams['figure.figsize'] = (12,6)
+
+df0['order_date'] = pd.to_datetime(df0['order_date'], errors='coerce')
+df0['order_year'] = df0['order_date'].dt.year
+df0['order_month'] = df0['order_date'].dt.month
+yearly_revenue = df0.groupby('order_year')['final_amount_inr'].sum().reset_index()
+yearly_revenue['pct_growth'] = yearly_revenue['final_amount_inr'].pct_change()*100
+
+# Plot
+fig = px.line(yearly_revenue, x='order_year', y='final_amount_inr', markers=True, title='Yearly Revenue Trend')
+fig.add_traces(go.Scatter(x=yearly_revenue['order_year'], y=yearly_revenue['final_amount_inr'].rolling(3).mean(),
+                          mode='lines', name='3-Year Rolling Avg'))
+fig.show()
+
+monthly_sales = df0.groupby(['order_year','order_month'])['final_amount_inr'].sum().reset_index()
+pivot_month = monthly_sales.pivot(index='order_month', columns='order_year', values='final_amount_inr')
+sns.heatmap(pivot_month, annot=True, fmt=".0f", cmap='YlGnBu')
+plt.title("Monthly Sales Heatmap (2015-2025)")
+plt.show()
+payment_trend = df0.groupby(['order_year','payment_method']).size().reset_index(name='count')
+fig = px.area(payment_trend, x='order_year', y='count', color='payment_method',
+              title="Payment Methods Evolution (2015-2025)")
+fig.show()
+category_perf = df0.groupby('category').agg({'final_amount_inr':'sum'}).reset_index()
+fig = px.treemap(category_perf, path=['category'], values='final_amount_inr', title="Category Revenue Contribution")
+fig.show()
+prime_data = df0.groupby('is_prime_member').agg({
+    'final_amount_inr':'mean',
+    'transaction_id':'count'
+}).rename(columns={'final_amount_inr':'Avg_Order_Value','transaction_id':'Order_Frequency'}).reset_index()
+sns.barplot(x='is_prime_member', y='Avg_Order_Value', data=prime_data)
+plt.title("Average Order Value: Prime vs Non-Prime")
+plt.show()
+geo_revenue = df0.groupby(['customer_state'])['final_amount_inr'].sum().reset_index()
+fig = px.choropleth(geo_revenue, locations='customer_state', locationmode= 'ISO-3',
+                    color='final_amount_inr', color_continuous_scale='Blues', title='Revenue by State')
+fig.show()
+festival_revenue = df0.groupby(['festival_name','order_date'])['final_amount_inr'].sum().reset_index()
+fig = px.line(festival_revenue, x='order_date', y='final_amount_inr', color='festival_name',
+              title='Festival Sales Impact')
+fig.show()
+age_pref = df0.groupby(['customer_age_group','category'])['final_amount_inr'].sum().reset_index()
+fig = px.bar(age_pref, x='customer_age_group', y='final_amount_inr', color='category', barmode='stack')
+fig.show()
+fig = px.scatter(df0, x='discounted_price_inr', y='quantity', color='category',
+                 size='final_amount_inr', hover_data=['product_name'])
+fig.show()
+sns.histplot(df0['delivery_days'], bins=20, kde=True)
+plt.title("Delivery Days Distribution")
+plt.show()
+return_analysis = df0.groupby('return_status')['customer_rating'].mean().reset_index()
+sns.barplot(x='return_status', y='customer_rating', data=return_analysis)
+plt.title("Return Status vs Average Customer Rating")
+plt.show()
+brand_revenue = df0.groupby('brand')['final_amount_inr'].sum().reset_index()
+px.bar(brand_revenue, x='brand', y='final_amount_inr', title="Brand Revenue Comparison")
+
+px.scatter(df0, x='discount_percent', y='quantity', size='final_amount_inr', color='category',
+           title="Discount Impact on Sales")
+rating_sales = df0.groupby('customer_rating')['quantity'].sum().reset_index()
+sns.barplot(x='customer_rating', y='quantity', data=rating_sales)
+plt.title("Product Rating vs Sales Quantity")
+plt.show()
+transitions = df0.groupby(['customer_id','category'])['order_date'].min().reset_index()
+product_lifecycle = df0.groupby(['product_id','order_date'])['quantity'].sum().reset_index()
+px.line(product_lifecycle, x='order_date', y='quantity', color='product_id', title="Product Lifecycle Trends")
+px.box(df0, x='category', y='discounted_price_inr', color='brand', title='Competitive Pricing Analysis')
+
+
+
+
+
+
+
